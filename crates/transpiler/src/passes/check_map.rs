@@ -10,19 +10,24 @@
 // copyright notice, and modified files need to carry a notice indicating
 // that they have been altered from the originals.
 
+#[cfg(feature = "py")]
 use pyo3::prelude::*;
 
-use qiskit_circuit::dag_circuit::{DAGCircuit, PyDAGCircuit};
+#[cfg(feature = "py")]
+use qiskit_circuit::dag_circuit::PyDAGCircuit;
+use qiskit_circuit::dag_circuit::{DAGCircuit, DAGError};
 use qiskit_circuit::operations::Operation;
 use qiskit_circuit::{PhysicalQubit, Qubit};
 
-use crate::target::{PyTarget, Target};
+#[cfg(feature = "py")]
+use crate::target::PyTarget;
+use crate::target::Target;
 
 fn recurse(
     dag: &DAGCircuit,
     target: &Target,
     wire_map: Option<&[Qubit]>,
-) -> PyResult<Option<(String, [u32; 2])>> {
+) -> Result<Option<(String, [u32; 2])>, DAGError> {
     let check_qubits = |qubits: &[Qubit]| -> bool {
         match wire_map {
             Some(wire_map) => {
@@ -70,6 +75,7 @@ fn recurse(
     Ok(None)
 }
 
+#[cfg(feature = "py")]
 #[pyfunction]
 #[pyo3(name = "check_map")]
 pub fn py_run_check_map(
@@ -77,6 +83,7 @@ pub fn py_run_check_map(
     target: &PyTarget,
 ) -> PyResult<Option<(String, [u32; 2])>> {
     let dag = py_dag.try_read()?;
+    let target = target.inner();
     if dag.has_control_flow() {
         recurse(dag, target, None)
     } else {
@@ -106,6 +113,7 @@ pub fn run_check_map<'a>(
         })
 }
 
+#[cfg(feature = "py")]
 #[pymodule(submodule, module = "qiskit._accelerate", name = "check_map")]
 pub mod check_map_mod {
     #[pymodule_export]

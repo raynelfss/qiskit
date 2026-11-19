@@ -10,19 +10,26 @@
 // copyright notice, and modified files need to carry a notice indicating
 // that they have been altered from the originals.
 
+#[cfg(feature = "py")]
 use pyo3::prelude::*;
 
 use hashbrown::{DefaultHashBuilder, HashMap};
+use qiskit_circuit_library::custom_operation::pauli_evolution::PauliEvolutionError;
 use std::hash::BuildHasher;
 use thiserror::Error;
 
-use qiskit_circuit::dag_circuit::{DAGCircuit, DAGError, NodeType, PyDAGCircuit};
+#[cfg(feature = "py")]
+use qiskit_circuit::dag_circuit::PyDAGCircuit;
+use qiskit_circuit::dag_circuit::{DAGCircuit, DAGError, NodeType};
+#[cfg(feature = "py")]
 use qiskit_circuit::imports::PAULI_EVOLUTION_GATE;
 use qiskit_circuit::instruction::Parameters;
 use qiskit_circuit::interner::Interned;
+#[cfg(feature = "py")]
+use qiskit_circuit::operations::{PyInstruction, PyOpKind};
 use qiskit_circuit::operations::{
     Operation, OperationRef, Param, PauliBased, PauliProductMeasurement, PauliProductRotation,
-    PyInstruction, PyOpKind, StandardGate, StandardInstruction, multiply_param, radd_param,
+    StandardGate, StandardInstruction, multiply_param, radd_param,
 };
 use qiskit_circuit::packed_instruction::{PackedInstruction, PackedOperation};
 use qiskit_circuit::{BlocksMode, Clbit, Qubit, VarsMode};
@@ -31,6 +38,7 @@ use super::common::{
     MINIMUM_TOL, SparsePauliView, average_gate_fidelity_below_tol,
     is_angle_close_to_multiple_of_pi_k, sparse_paulis_commute,
 };
+#[cfg(feature = "py")]
 use crate::TranspilerError;
 use num_complex::Complex64;
 use qiskit_quantum_info::clifford::{Clifford, Pauli1q};
@@ -109,6 +117,7 @@ impl PauliBasedEntry {
     }
 }
 
+#[cfg(feature = "py")]
 #[pyfunction(name = "run_litinski_transformation")]
 #[pyo3(signature = (dag, fix_clifford=true, insert_barrier=false, use_ppr=false, combine_paulis=false, approximation_degree=1.0))]
 pub fn py_run_litinski_transformation(
@@ -254,10 +263,12 @@ pub enum LitinskiTransformError {
     #[error(transparent)]
     Dag(#[from] DAGError),
     // TODO: Use PauliEvolutionGate from Rust.
+    #[cfg(not(feature = "py"))]
     #[error(transparent)]
-    PauliEvolution(PyErr),
+    PauliEvolution(#[from] PauliEvolutionError),
 }
 
+#[cfg(feature = "py")]
 impl From<LitinskiTransformError> for PyErr {
     fn from(value: LitinskiTransformError) -> Self {
         match value {
@@ -265,16 +276,19 @@ impl From<LitinskiTransformError> for PyErr {
                 TranspilerError::new_err(err.to_string())
             }
             LitinskiTransformError::Dag(err) => err.into(),
-            // Temporary measure until `PauliEvolution` is used from Rust.
-            LitinskiTransformError::PauliEvolution(err) => err,
         }
     }
 }
 
+#[cfg(not(feature = "py"))]
+type LitResult<T> = Result<T, LitinskiTransformError>;
+#[cfg(feature = "py")]
+type LitResult<T> = PyResult<T>;
+
 pub fn run_litinski_transformation(
     dag: &DAGCircuit,
     opts: &LitinskiTransformationOptions,
-) -> Result<Option<DAGCircuit>, LitinskiTransformError> {
+) -> LitResult<Option<DAGCircuit>> {
     let op_counts = dag.get_op_counts();
 
     // Skip the pass if there are no rotation or measurement gates, including PPRs and PPMs.
@@ -636,13 +650,24 @@ pub fn run_litinski_transformation(
                     let op = PauliBased::PauliProductRotation(ppr).into();
                     (op, qubits, &[], Some(angle))
                 } else {
-                    // Legacy path: implement the rotation as a PauliEvolutionGate,
-                    // using exp(-i angle/2 P) = PauliEvolutionGate(P, time=angle/2).
-                    let time = multiply_param(&ppr.angle, 0.5);
-                    // TODO: Use circuit_library's PauliEvolution.
-                    let py_gate = pauli_evolution_gate(&ppr.z, &ppr.x, &time)
-                        .map_err(LitinskiTransformError::PauliEvolution)?;
-                    (py_gate.into(), qubits, &[], Some(time))
+                    #[cfg(feature = "py")] {
+                        // Legacy path: implement the rotation as a PauliEvolutionGate,
+                        // using exp(-i angle/2 P) = PauliEvolutionGate(P, time=angle/2).
+                        let time = multiply_param(&ppr.angle, 0.5);
+                        // TODO: Use circuit_library's PauliEvolution.
+                        let py_gate = pauli_evolution_gate(&ppr.z, &ppr.x, &time)
+                            .map_err(LitinskiTransformError::PauliEvolution)?;
+                        (py_gate.into(), qubits, &[], Some(time))
+                    }
+                    #[cfg(not(feature = "py"))] {
+                        use qiskit_circuit_library::custom_operation::pauli_evolution::PauliEvolution;
+
+                        let time = multiply_param(&ppr.angle, 0.5);
+                        let obs = sparse_obs_from_zx(&ppr.z, &ppr.x);
+                        let gate = PauliEvolution::new(obs, time.clone())?;
+                        (PackedOperation::from_custom_operation(gate.into()), qubits, &[], Some(time))
+                    }
+                    
                 }
             }
             PauliBasedEntry::Measurement {
@@ -817,6 +842,7 @@ fn add_ppr(
 
 /// Create a PauliEvolutionGate for the Pauli given in the sparse ZX format (without I-terms),
 /// and the evolution time.
+#[cfg(feature = "py")]
 fn pauli_evolution_gate(z: &[bool], x: &[bool], time: &Param) -> PyResult<PyInstruction> {
     let obs = sparse_obs_from_zx(z, x);
     Python::attach(|py| -> PyResult<_> {
@@ -896,6 +922,7 @@ fn is_ppr_angle_close_to_multiple_of_pi2(
     }
 }
 
+#[cfg(feature = "py")]
 #[pymodule(
     submodule,
     module = "qiskit._accelerate",

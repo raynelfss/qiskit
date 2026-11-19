@@ -14,18 +14,19 @@ const PI4: f64 = PI / 4.;
 
 use nalgebra::Matrix2;
 use num_complex::Complex64;
+#[cfg(feature = "py")]
 use pyo3::prelude::*;
 use rustworkx_core::petgraph::stable_graph::NodeIndex;
 use smallvec::{SmallVec, smallvec};
 
-use qiskit_circuit::dag_circuit::{
-    DAGCircuit, DAGCircuitBuilder, DAGError, NodeType, PyDAGCircuit, Wire,
-};
+#[cfg(feature = "py")]
+use qiskit_circuit::dag_circuit::PyDAGCircuit;
+use qiskit_circuit::dag_circuit::{DAGCircuit, DAGCircuitBuilder, DAGError, NodeType, Wire};
 use qiskit_circuit::operations::{ArrayType, Operation, OperationRef, Param, UnitaryGate};
 use qiskit_circuit::packed_instruction::{PackedInstruction, PackedOperation};
 use qiskit_circuit::{BlocksMode, Qubit, VarsMode};
 
-use qiskit_synthesis::two_qubit_decompose::{Specialization, TwoQubitWeylDecomposition};
+use qiskit_synthesis::two_qubit_decompose::{Specialization, TwoQubitWeylDecomposition, WeylDecompositionError};
 
 /// Possible errors to be returned by the `Split2QUnitaries` pass.
 #[derive(Debug, thiserror::Error)]
@@ -34,18 +35,20 @@ pub enum Split2QUnitariesError {
     DAGCircuit(#[from] DAGError),
     // TODO: Replace with Rust-native error
     #[error(transparent)]
-    WeylDecomposition(PyErr),
+    WeylDecomposition(#[from] WeylDecompositionError),
 }
 
+#[cfg(feature = "py")]
 impl From<Split2QUnitariesError> for PyErr {
     fn from(value: Split2QUnitariesError) -> Self {
         match value {
             Split2QUnitariesError::DAGCircuit(dag_error) => dag_error.into(),
-            Split2QUnitariesError::WeylDecomposition(py_err) => py_err,
+            Split2QUnitariesError::WeylDecomposition(py_err) => py_err.into(),
         }
     }
 }
 
+#[cfg(feature = "py")]
 #[pyfunction]
 #[pyo3(name = "split_2q_unitaries")]
 pub fn py_run_split_2q_unitaries(
@@ -91,8 +94,7 @@ pub fn run_split_2q_unitaries(
             let qubits: [Qubit; 2] = [temp[0], temp[1]];
             let matrix = unitary_gate.matrix_view();
             let decomp =
-                TwoQubitWeylDecomposition::new_inner(matrix, Some(requested_fidelity), None)
-                    .map_err(Split2QUnitariesError::WeylDecomposition)?;
+                TwoQubitWeylDecomposition::new_inner(matrix, Some(requested_fidelity), None)?;
             if matches!(decomp.specialization, Specialization::SWAPEquiv) {
                 has_swaps = true;
             }
@@ -220,6 +222,7 @@ pub fn run_split_2q_unitaries(
         .map(|x| Some((x, mapping)))
 }
 
+#[cfg(feature = "py")]
 #[pymodule(submodule, module = "qiskit._accelerate", name = "split_2q_unitaries")]
 pub mod split_2q_unitaries_mod {
     #[pymodule_export]

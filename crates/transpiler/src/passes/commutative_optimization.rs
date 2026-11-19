@@ -15,26 +15,32 @@ use itertools::Itertools;
 use std::f64::consts::PI;
 
 use num_complex::Complex64;
+#[cfg(feature = "py")]
 use pyo3::prelude::*;
+#[cfg(feature = "py")]
 use pyo3::{PyResult, pyfunction};
 use qiskit_circuit::instruction::Parameters;
 use smallvec::smallvec;
 
+#[cfg(feature = "py")]
+use crate::commutation_checker::PyCommutationChecker;
 use crate::commutation_checker::{
-    CommutationChecker, PyCommutationChecker, try_matrix_with_definition,
+    CommutationChecker, CommutationError, try_matrix_with_definition,
 };
 use crate::passes::common::{
     MINIMUM_TOL, SparsePauliView, average_gate_fidelity_below_tol, sparse_paulis_commute,
 };
 use crate::passes::remove_identity_equiv::is_identity_equiv;
+#[cfg(feature = "py")]
 use qiskit_circuit::circuit_instruction::OperationFromPython;
-use qiskit_circuit::dag_circuit::{DAGCircuit, PyDAGCircuit};
+use qiskit_circuit::dag_circuit::{DAGCircuit, DAGError, PyDAGCircuit};
 use qiskit_circuit::operations::{
     Operation, OperationRef, Param, PauliBased, PauliProductMeasurement, PauliProductRotation,
     StandardGate, multiply_param, radd_param,
 };
-use qiskit_circuit::{BlocksMode, Clbit, NoBlocks, Qubit, imports};
+use qiskit_circuit::{BlocksMode, Clbit, NoBlocks, Qubit, VarsMode, imports};
 
+#[cfg(feature = "py")]
 use qiskit_circuit::VarsMode;
 use qiskit_circuit::packed_instruction::PackedInstruction;
 
@@ -54,8 +60,13 @@ enum NodeAction {
     Replace(PackedInstruction),
 }
 
+#[cfg(feature = "py")]
+type CommutationResult<T> = PyResult<T>;
+#[cfg(not(feature = "py"))]
+type CommutationResult<T> = Result<T, DAGError>;
+
 /// Returns true if the two parameter lists are equal.
-fn compare_params(params1: &[Param], params2: &[Param]) -> PyResult<bool> {
+fn compare_params(params1: &[Param], params2: &[Param]) -> CommutationResult<bool> {
     if params1.len() != params2.len() {
         return Ok(false);
     }
@@ -361,7 +372,7 @@ fn commute(
     approximation_degree: f64,
     matrix_max_num_qubits: u32,
     commutation_checker: &CommutationChecker,
-) -> PyResult<bool> {
+) -> Result<bool, DAGError> {
     let qargs1 = dag.get_qargs(inst1.qubits);
     let qargs2 = dag.get_qargs(inst2.qubits);
     let cargs1 = dag.get_cargs(inst1.clbits);
@@ -419,7 +430,7 @@ fn try_merge(
     inst2: &PackedInstruction,
     tol: f64,
     matrix_max_num_qubits: u32,
-) -> PyResult<(bool, Option<PackedInstruction>, f64)> {
+) -> Result<(bool, Option<PackedInstruction>, f64), DAGError> {
     if inst1.op.num_qubits() != inst2.op.num_qubits() {
         return Ok((false, None, 0.));
     }
@@ -497,6 +508,7 @@ fn try_merge(
     }
 
     // Special handling for PauliEvolutionGates.
+    #[cfg(feature = "py")]
     if inst1.op.name() == "PauliEvolution"
         && inst2.op.name() == "PauliEvolution"
         && let (OperationRef::PyCustom(py_gate1), OperationRef::PyCustom(py_gate2)) =
@@ -582,18 +594,29 @@ fn disjoint_instructions(
     !qargs1.iter().any(|e| qargs2.contains(e)) && !cargs1.iter().any(|e| cargs2.contains(e))
 }
 
+#[cfg(feature = "py")]
 #[pyfunction]
 #[pyo3(name = "commutative_optimization")]
 #[pyo3(signature = (py_dag, commutation_checker, approximation_degree=1., matrix_max_num_qubits=0))]
-pub fn run_commutative_optimization(
+pub fn py_run_commutative_optimization(
     py_dag: &PyDAGCircuit,
     commutation_checker: &PyCommutationChecker,
     approximation_degree: f64,
     matrix_max_num_qubits: u32,
 ) -> PyResult<Option<PyDAGCircuit>> {
+    let dag = dag.try_read()?;
+    let new_dag = run_commutative_optimization(dag, commutation_checker.inner(), approximation_degree, matrix_max_num_qubits)?;
+    Ok(new_dag.map(|dag| PyDAGCircuit::from_dagcircuit_with_cloned_metadata(dag, original)))
+}
+
+pub fn run_commutative_optimization(
+    dag: &DAGCircuit,
+    commutation_checker: &CommutationChecker,
+    approximation_degree: f64,
+    matrix_max_num_qubits: u32,
+) -> Result<Option<DAGCircuit>, CommutationError> {
     let tol = MINIMUM_TOL.max(1. - approximation_degree);
     let error_cutoff_fn = |_inst: &PackedInstruction| -> f64 { tol };
-    let dag = py_dag.try_read()?;
 
     // Create output DAG.
     // We will use it to intern qubits of canonicalized instructions.
@@ -722,12 +745,11 @@ pub fn run_commutative_optimization(
             }
         }
     }
-    // Preserve metadata from original circuit
-    Ok(Some(PyDAGCircuit::from_dagcircuit_with_cloned_metadata(
-        new_dag, py_dag,
-    )))
+    
+    Ok(Some(new_dag))
 }
 
+#[cfg(feature = "py")]
 #[pymodule(
     submodule,
     module = "qiskit._accelerate",
